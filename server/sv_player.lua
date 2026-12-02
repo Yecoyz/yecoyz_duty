@@ -104,8 +104,49 @@ function GetPhoneNumber(identifier)
     return "Unknown"
 end
 
--- Every employee of a job, online or not, read from the framework's tables.
+-- yecoyz_multijob (when it runs): people who keep the job but work another one right now. The framework's tables
+-- only know the job they work now, so these come from the multijob, with the rank they keep in this job.
+local MULTIJOB = "yecoyz_multijob"
+
+local function AddSecondJobMembers(jobName, employees)
+    if (GetResourceState(MULTIJOB) ~= "started") then return employees end
+    local ok, members = pcall(function() return exports[MULTIJOB]:GetJobMembers(jobName) end)
+    if (not ok) or (type(members) ~= "table") then return employees end
+
+    local listed = {}
+    for i = 1, #employees do listed[employees[i].identifier] = true end
+
+    local gradeLabels, jobLabel = {}, jobName
+    local found, jobData = pcall(Core.GetJobData, jobName)
+    if (found) and (type(jobData) == "table") then
+        jobLabel = jobData.label or jobName
+        for _, grade in ipairs(jobData.grades or {}) do gradeLabels[grade.grade] = grade.label or grade.name end
+    end
+
+    for _, member in ipairs(members) do
+        if (not member.active) and (type(member.identifier) == "string") and (not listed[member.identifier]) then
+            listed[member.identifier] = true
+            local firstname, lastname = (member.name or ""):match("^(%S+)%s*(.*)$")
+            employees[#employees + 1] = {
+                identifier = member.identifier,
+                firstname = firstname or "Unknown",
+                lastname = lastname or "",
+                phone_number = GetPhoneNumber(member.identifier),
+                job = jobLabel,
+                job_grade = gradeLabels[member.grade] or tostring(member.grade),
+            }
+        end
+    end
+
+    return employees
+end
+
+-- Every employee of a job, online or not, read from the framework's tables (and yecoyz_multijob).
 function GetAllEmployees(jobName)
+    return AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName))
+end
+
+function GetFrameworkEmployees(jobName)
     if (Core.Framework == "esx") then
         local employees = MySQL.query.await([[
             SELECT u.identifier, u.firstname, u.lastname, g.label AS grade_label
