@@ -108,7 +108,7 @@ end
 -- only know the job they work now, so these come from the multijob, with the rank they keep in this job.
 local MULTIJOB = "yecoyz_multijob"
 
-local function AddSecondJobMembers(jobName, employees)
+local function AddSecondJobMembers(jobName, employees, withoutPhone)
     if (GetResourceState(MULTIJOB) ~= "started") then return employees end
     local ok, members = pcall(function() return exports[MULTIJOB]:GetJobMembers(jobName) end)
     if (not ok) or (type(members) ~= "table") then return employees end
@@ -131,7 +131,7 @@ local function AddSecondJobMembers(jobName, employees)
                 identifier = member.identifier,
                 firstname = firstname or "Unknown",
                 lastname = lastname or "",
-                phone_number = GetPhoneNumber(member.identifier),
+                phone_number = (not withoutPhone) and GetPhoneNumber(member.identifier) or nil,
                 job = jobLabel,
                 job_grade = gradeLabels[member.grade] or tostring(member.grade),
             }
@@ -142,11 +142,13 @@ local function AddSecondJobMembers(jobName, employees)
 end
 
 -- Every employee of a job, online or not, read from the framework's tables (and yecoyz_multijob).
-function GetAllEmployees(jobName)
-    return AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName))
+---@param jobName string
+---@param withoutPhone? boolean Leave out phone_number, which takes a query per employee.
+function GetAllEmployees(jobName, withoutPhone)
+    return AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName, withoutPhone), withoutPhone)
 end
 
-function GetFrameworkEmployees(jobName)
+function GetFrameworkEmployees(jobName, withoutPhone)
     if (Core.Framework == "esx") then
         local employees = MySQL.query.await([[
             SELECT u.identifier, u.firstname, u.lastname, g.label AS grade_label
@@ -161,7 +163,7 @@ function GetFrameworkEmployees(jobName)
                 identifier = employees[i].identifier,
                 firstname = employees[i].firstname,
                 lastname = employees[i].lastname,
-                phone_number = GetPhoneNumber(employees[i].identifier),
+                phone_number = (not withoutPhone) and GetPhoneNumber(employees[i].identifier) or nil,
                 job = jobLabel or "Unknown",
                 job_grade = employees[i].grade_label or "Unknown",
             }
@@ -180,7 +182,7 @@ function GetFrameworkEmployees(jobName)
                 identifier = rawEmployees[i].citizenid,
                 firstname = charinfo.firstname or "Unknown",
                 lastname = charinfo.lastname or "Unknown",
-                phone_number = GetCorePhoneNumber(rawEmployees[i].citizenid) or charinfo.phone or "Unknown",
+                phone_number = (not withoutPhone) and (GetCorePhoneNumber(rawEmployees[i].citizenid) or charinfo.phone or "Unknown") or nil,
                 job = jobinfo.label or "Unknown",
                 job_grade = jobinfo.grade and jobinfo.grade.name or "Unknown"
             }
@@ -302,7 +304,9 @@ Core.Callback.Register("yecoyz_duty:getFullName", function(source)
     return GetFullName(source)
 end)
 
-Core.Callback.Register("yecoyz_duty:setDuty", function(source, status)
+-- The player clocks in or out.
+---@return { onDuty: boolean, dutyStarted: number? }
+function SetOwnDuty(source, status)
     -- Only jobs in Config.Jobs use duty here, whatever the client asks.
     if (not HasAllowedJob(GetPlayerJob(source))) then
         return { onDuty = GetPlayerOnDuty(source) == true }
@@ -315,7 +319,9 @@ Core.Callback.Register("yecoyz_duty:setDuty", function(source, status)
         onDuty = onDuty,
         dutyStarted = dutyData and dutyData.startTime or nil,
     }
-end)
+end
+
+Core.Callback.Register("yecoyz_duty:setDuty", SetOwnDuty)
 
 exports("SetDuty", function(source, status)
     return SetDuty(source, status)

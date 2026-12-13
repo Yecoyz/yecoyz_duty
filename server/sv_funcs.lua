@@ -219,13 +219,15 @@ local function CanManageHistory(source, identifier)
     return GetIdentifier(source) ~= identifier
 end
 
-Core.Callback.Register("yecoyz_duty:getEmployeHistory", function(source, identifier)
+local function GetWorkerShifts(source, identifier)
     if (type(identifier) ~= "string") or (not GetBossPermission(source)) then return {} end
 
     local settings = Config.HistoryManagement
     local editable = (settings.AllowEdit or settings.AllowRemove) and CanManageHistory(source, identifier)
     return GetJobShifts(identifier, GetPlayerJob(source), editable == true)
-end)
+end
+
+Core.Callback.Register("yecoyz_duty:getEmployeHistory", GetWorkerShifts)
 
 local function LogHistoryChange(source, identifier, text)
     if (not Config.HistoryManagement.Log) then return end
@@ -284,15 +286,18 @@ local function ChangeShift(source, data, action)
     return { success = true, shifts = GetJobShifts(identifier, jobName, true) }
 end
 
-Core.Callback.Register("yecoyz_duty:editShift", function(source, data)
+local function EditShift(source, data)
     if (not Config.HistoryManagement.AllowEdit) then return { success = false } end
     return ChangeShift(source, data, "edit")
-end)
+end
 
-Core.Callback.Register("yecoyz_duty:removeShift", function(source, data)
+local function RemoveShift(source, data)
     if (not Config.HistoryManagement.AllowRemove) then return { success = false } end
     return ChangeShift(source, data, "remove")
-end)
+end
+
+Core.Callback.Register("yecoyz_duty:editShift", EditShift)
+Core.Callback.Register("yecoyz_duty:removeShift", RemoveShift)
 
 Core.Callback.Register("yecoyz_duty:getStandaloneDuty", function(source)
     return GetPlayerOnDuty(source)
@@ -321,3 +326,109 @@ exports("GetOffDutyPayInfo", function()
     }
     return offDutyInfo
 end)
+
+-- For another script that shows duty its own way (yecoyz_phone does). Server side only. The player's job is always
+-- read here, and the boss has the same rights as in /duty.
+
+-- The salary bonus of a player's own job right now, or nil when the job has none.
+local function GetBonus(source, identifier, jobName)
+    local settings = Config.MultiplierSettings.Multiplier[jobName]
+    if (not Config.MultiplierSettings.SalaryMultiplier) or (not settings) then return nil end
+
+    local dutyData = Cache.DutyData[source]
+    local current = (IsOnShift(source)) and (dutyData.job == jobName) and GetShiftMultiplier(dutyData, os.time())
+        or math.min(GetMultiplier(identifier, jobName), settings.maxMultiplier)
+    return { current = current, perHour = settings.increasePerHour, max = settings.maxMultiplier }
+end
+
+-- A player's own job: the shift they are on, the bonus and the shifts they worked in it. nil when the job isn't in
+-- Config.Jobs. startedAt and the shifts' times are in seconds (os.time).
+---@param source number
+---@return { job: string, label: string, grade: string, isBoss: boolean, onDuty: boolean, startedAt: number?, bonus: { current: number, perHour: number, max: number }?, manage: { edit: boolean, remove: boolean, maxHours: number }, shifts: table[] }?
+exports("GetOverview", function(source)
+    local job = Core.GetJob(source)
+    local identifier = GetIdentifier(source)
+    if (not job) or (not identifier) or (not HasAllowedJob(job.name)) then return nil end
+
+    local dutyData = Cache.DutyData[source]
+    local settings = Config.HistoryManagement
+    return {
+        job = job.name,
+        label = job.label,
+        grade = job.gradeLabel,
+        isBoss = GetBossPermission(source),
+        onDuty = GetPlayerOnDuty(source) == true,
+        startedAt = dutyData and (dutyData.job == job.name) and dutyData.startTime or nil,
+        bonus = GetBonus(source, identifier, job.name),
+        manage = { edit = settings.AllowEdit == true, remove = settings.AllowRemove == true, maxHours = settings.MaxShiftHours },
+        shifts = GetJobShifts(identifier, job.name, false),
+    }
+end)
+
+-- The staff lists are read from the database at most twice a minute per job; who is online and on duty is always live.
+local STAFF_SECONDS = 30
+local staffCache = {}
+
+-- Everyone in the player's own job, or an empty list when it isn't in Config.Jobs. No phone numbers.
+---@param source number
+---@return { identifier: string, name: string, grade: string, state: "duty"|"online"|"away" }[]
+exports("GetStaff", function(source)
+    local jobName = GetPlayerJob(source)
+    if (not jobName) or (not HasAllowedJob(jobName)) then return {} end
+
+    local now = os.time()
+    local cached = staffCache[jobName]
+    if (not cached) or (now - cached.at >= STAFF_SECONDS) then
+        cached = { at = now, list = GetAllEmployees(jobName, true) }
+        staffCache[jobName] = cached
+    end
+
+    local staff, listed = {}, {}
+    for _, src in ipairs(Core.GetPlayersByJob(jobName)) do
+        local identifier = GetIdentifier(src)
+        if (identifier) and (not listed[identifier]) then
+            listed[identifier] = true
+            local job = Core.GetJob(src) or {}
+            staff[#staff + 1] = {
+                identifier = identifier,
+                name = GetFullName(src),
+                grade = job.gradeLabel or "",
+                state = GetPlayerOnDuty(src) and "duty" or "online",
+            }
+        end
+    end
+
+    for i = 1, #cached.list do
+        local employee = cached.list[i]
+        if (not listed[employee.identifier]) then
+            listed[employee.identifier] = true
+            staff[#staff + 1] = {
+                identifier = employee.identifier,
+                name = ("%s %s"):format(employee.firstname or "", employee.lastname or ""),
+                grade = employee.job_grade or "",
+                state = "away",
+            }
+        end
+    end
+
+    return staff
+end)
+
+-- The player clocks in or out of their own job. Nothing happens for a job outside Config.Jobs.
+---@param source number
+---@param status boolean
+---@return { onDuty: boolean, dutyStarted: number? }
+exports("SetOwnDuty", SetOwnDuty)
+
+-- One worker's shifts in the job `source` is the boss of. Empty for anyone else.
+---@param source number
+---@param identifier string
+---@return table[] shifts { index, key, duration, editable, edited? ... }
+exports("GetWorkerShifts", GetWorkerShifts)
+
+-- The boss changes how long a shift was, or removes it. index and key are the ones GetWorkerShifts gave.
+---@param source number
+---@param data { identifier: string, index: number, key: number, duration?: number }
+---@return { success: boolean, shifts: table[]? }
+exports("EditShift", EditShift)
+exports("RemoveShift", RemoveShift)

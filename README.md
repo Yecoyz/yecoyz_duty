@@ -40,6 +40,8 @@ ensure yecoyz_duty
 
 - Tablet app: With [yecoyz_tablet](https://yecoyz.com) running, the duty menu is also an app on the tablet for the jobs in `Config.Jobs`. It has the same tabs as `/duty`, plus today's and this week's hours. Configure or turn it off with `Config.Tablet`.
 
+- Server exports for other scripts: `GetOverview`, `GetStaff`, `SetOwnDuty`, `GetWorkerShifts`, `EditShift` and `RemoveShift` (described in `server/sv_funcs.lua`), so a phone can show the same duty.
+
 <p align="center">
   <a href="https://www.youtube.com/watch?v=ea963DAjAaY" target="_blank">
     <img src="https://img.shields.io/badge/🎥 Preview-red?style=for-the-badge&logo=youtube&logoColor=white" />
