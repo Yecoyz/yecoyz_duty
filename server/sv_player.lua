@@ -1,12 +1,15 @@
 -- Player, job and employee lookups for duty, on top of yecoyz_core.
 
-AddEventHandler("playerDropped", function()
-    local src = source
+local function EndShiftOf(src)
     if (IsOnShift(src)) then
         StopDuty(src)
     end
     Cache.DutyData[src] = nil
-end)
+end
+
+AddEventHandler("playerDropped", function() EndShiftOf(source) end)
+-- Back to the character selection: the next character must not go on with this one's shift.
+Core.OnPlayerUnloaded(EndShiftOf)
 
 -- qbx_core always keeps duty on the framework, so treat it as framework based.
 function UsesFrameworkDuty()
