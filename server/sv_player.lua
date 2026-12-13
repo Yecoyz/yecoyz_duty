@@ -13,6 +13,45 @@ function UsesFrameworkDuty()
     return Config.FrameworkBased or (Core.Framework == "qbox")
 end
 
+-- Identities in yecoyz_core (off there by default): a job can be held under a false name, and nobody may see who is
+-- behind it. Staff lists then show the name the job was taken with, clients get a personnummer instead of the character
+-- identifier, and a false identity's shifts are tagged with its number, so they don't follow the person to another name.
+-- The exports keep the character identifier: they are for other server scripts.
+local identitiesFound, identitiesOn = pcall(function() return Core.IdentityEnabled() end)
+local IDENTITIES = (identitiesFound) and (identitiesOn == true)
+
+---@return { personnummer: string, firstname: string, lastname: string }?
+function GetFalseIdentity(identifier, jobName)
+    if (not IDENTITIES) or (not identifier) or (not jobName) then return nil end
+    return Core.GetFalseEmployment(identifier, jobName)
+end
+
+-- What a client gets to point at an employee.
+local function ClientKey(identifier, jobName)
+    if (not IDENTITIES) then return identifier end
+    local identity = GetFalseIdentity(identifier, jobName)
+    return identity and identity.personnummer or Core.GetPersonnummerByIdentifier(identifier)
+end
+
+-- The employee a client points at.
+function IdentifierFromClient(source, key)
+    if (not IDENTITIES) then return key end
+    local jobName = GetPlayerJob(source)
+    if (type(key) ~= "string") or (not jobName) then return nil end
+    return Core.FindEmployee(jobName, key)
+end
+
+-- A staff list as a client may see it.
+function ForClient(employees, jobName)
+    if (not IDENTITIES) then return employees end
+    for i = 1, #employees do
+        -- The client lists people by this, so it can't be nil.
+        employees[i].identifier = ClientKey(employees[i].identifier, jobName) or ("unknown-" .. (employees[i].source or i))
+        employees[i].source = nil
+    end
+    return employees
+end
+
 function GetIdentifier(source)
     return Core.GetIdentifier(source)
 end
@@ -145,7 +184,18 @@ end
 ---@param jobName string
 ---@param withoutPhone? boolean Leave out phone_number, which takes a query per employee.
 function GetAllEmployees(jobName, withoutPhone)
-    return AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName, withoutPhone), withoutPhone)
+    local employees = AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName, withoutPhone), withoutPhone)
+    if (IDENTITIES) then
+        for i = 1, #employees do
+            local employee = employees[i]
+            local identity = GetFalseIdentity(employee.identifier, jobName)
+            if (identity) then
+                -- The phone number would show who it really is.
+                employee.firstname, employee.lastname, employee.phone_number = identity.firstname, identity.lastname, nil
+            end
+        end
+    end
+    return employees
 end
 
 function GetFrameworkEmployees(jobName, withoutPhone)
@@ -235,7 +285,7 @@ function GetActiveWorkers(jobName)
                 name = GetFullName(src),
                 job = job.label,
                 grade = job.gradeLabel,
-                phone = character.phone or GetPhoneNumber(identifier),
+                phone = (not GetFalseIdentity(identifier, jobName)) and (character.phone or GetPhoneNumber(identifier)) or nil,
                 dutyStarted = startTime,
                 dutyTime = FormatDutyTime(startTime),
                 online = true
@@ -264,7 +314,7 @@ function SetDuty(source, status)
 end
 
 function GetFullName(source)
-    return Core.GetFullName(source) or "Unknown Unknown"
+    return (IDENTITIES and Core.GetWorkName(source) or Core.GetFullName(source)) or "Unknown Unknown"
 end
 
 -- Multijob: when the job changes mid shift the shift is closed and saved to the old job,

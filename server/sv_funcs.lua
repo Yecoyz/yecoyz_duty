@@ -85,7 +85,9 @@ function StartDuty(source)
     local identifier = GetIdentifier(source)
     if (not identifier) then return false end
 
+    local identity = GetFalseIdentity(identifier, jobName)
     Cache.DutyData[source] = {
+        personnummer = identity and identity.personnummer or nil,
         onDuty = true,
         startTime = os.time(),
         identifier = identifier,
@@ -105,6 +107,7 @@ local function SaveShift(dutyData, endTime)
         startTimeFormatted = os.date("%Y-%m-%d %H:%M:%S", dutyData.startTime),
         endTimeFormatted = os.date("%Y-%m-%d %H:%M:%S", endTime),
         duration = endTime - dutyData.startTime,
+        personnummer = dutyData.personnummer, -- only a false identity's shifts, see sv_player.lua
     }
 
     local row = GetDutyRow(dutyData.identifier)
@@ -158,11 +161,13 @@ end)
 
 -- The job is read on the server, so a client can't ask for another job's staff.
 Core.Callback.Register("yecoyz_duty:getActiveWorkers", function(source)
-    return GetActiveWorkers(GetPlayerJob(source))
+    local jobName = GetPlayerJob(source)
+    return ForClient(GetActiveWorkers(jobName), jobName)
 end)
 
 Core.Callback.Register("yecoyz_duty:getAllEmployees", function(source)
-    return GetAllEmployees(GetPlayerJob(source))
+    local jobName = GetPlayerJob(source)
+    return ForClient(GetAllEmployees(jobName), jobName)
 end)
 
 -- Kept for scripts that call it, shifts are now saved when duty stops.
@@ -193,6 +198,19 @@ local function ShiftStartTime(shift)
     })
 end
 
+-- Whether a shift was worked in the job, under the name the employee has it with now.
+---@param personnummer? string From GetShiftTag.
+local function IsWorkersShift(shift, jobName, personnummer)
+    if (shift.job ~= nil) and (shift.job ~= jobName) then return false end
+    return shift.personnummer == personnummer
+end
+
+-- The false identity the employee's shifts in the job are tagged with, or nil.
+local function GetShiftTag(identifier, jobName)
+    local identity = GetFalseIdentity(identifier, jobName)
+    return identity and identity.personnummer or nil
+end
+
 -- Bosses only see the shifts worked in their own job. Old shifts saved before
 -- multijob support have no job and are still shown.
 local function GetJobShifts(identifier, jobName, editable)
@@ -200,8 +218,10 @@ local function GetJobShifts(identifier, jobName, editable)
     if (not row) then return {} end
 
     local shifts = {}
+    local tag = GetShiftTag(identifier, jobName)
     for index, shift in ipairs(DecodeJson(row.history)) do
-        if (shift.job == nil) or (shift.job == jobName) then
+        if (IsWorkersShift(shift, jobName, tag)) then
+            shift.personnummer = nil
             -- Index and start time point at the shift in the saved history, so the boss can edit it.
             shift.index = index
             shift.key = ShiftStartTime(shift)
@@ -227,7 +247,9 @@ local function GetWorkerShifts(source, identifier)
     return GetJobShifts(identifier, GetPlayerJob(source), editable == true)
 end
 
-Core.Callback.Register("yecoyz_duty:getEmployeHistory", GetWorkerShifts)
+Core.Callback.Register("yecoyz_duty:getEmployeHistory", function(source, key)
+    return GetWorkerShifts(source, IdentifierFromClient(source, key))
+end)
 
 local function LogHistoryChange(source, identifier, text)
     if (not Config.HistoryManagement.Log) then return end
@@ -249,7 +271,7 @@ local function ChangeShift(source, data, action)
     local history = DecodeJson(row.history)
     local index = tonumber(data.index)
     local shift = index and history[index]
-    if (not shift) or ((shift.job ~= nil) and (shift.job ~= jobName)) then return { success = false } end
+    if (not shift) or (not IsWorkersShift(shift, jobName, GetShiftTag(identifier, jobName))) then return { success = false } end
 
     local startTime = ShiftStartTime(shift)
     if (not startTime) or (tonumber(data.key) ~= startTime) then return { success = false } end
@@ -296,8 +318,17 @@ local function RemoveShift(source, data)
     return ChangeShift(source, data, "remove")
 end
 
-Core.Callback.Register("yecoyz_duty:editShift", EditShift)
-Core.Callback.Register("yecoyz_duty:removeShift", RemoveShift)
+-- From a client, which points at the employee with the key it got.
+local function FromClient(handler)
+    return function(source, data)
+        if (type(data) ~= "table") then return { success = false } end
+        data.identifier = IdentifierFromClient(source, data.identifier)
+        return handler(source, data)
+    end
+end
+
+Core.Callback.Register("yecoyz_duty:editShift", FromClient(EditShift))
+Core.Callback.Register("yecoyz_duty:removeShift", FromClient(RemoveShift))
 
 Core.Callback.Register("yecoyz_duty:getStandaloneDuty", function(source)
     return GetPlayerOnDuty(source)
