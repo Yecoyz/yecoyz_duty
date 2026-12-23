@@ -143,10 +143,6 @@ function StopDuty(source)
     return SaveShift(dutyData, os.time())
 end
 
-Core.Callback.Register("yecoyz_duty:getActiveDutyTime", function(source)
-    return Cache.DutyData[source] and Cache.DutyData[source].startTime or nil
-end)
-
 Core.Callback.Register("yecoyz_duty:startDuty", function(source)
     return StartDuty(source)
 end)
@@ -155,27 +151,12 @@ Core.Callback.Register("yecoyz_duty:stopDuty", function(source)
     return StopDuty(source)
 end)
 
-Core.Callback.Register("yecoyz_duty:isBoss", function(source)
-    return GetBossPermission(source)
-end)
-
--- The job is read on the server, so a client can't ask for another job's staff.
-Core.Callback.Register("yecoyz_duty:getActiveWorkers", function(source)
-    local jobName = GetPlayerJob(source)
-    return ForClient(GetActiveWorkers(jobName), jobName)
-end)
-
-Core.Callback.Register("yecoyz_duty:getAllEmployees", function(source)
-    local jobName = GetPlayerJob(source)
-    return ForClient(GetAllEmployees(jobName), jobName)
-end)
-
 -- Kept for scripts that call it, shifts are now saved when duty stops.
 Core.Callback.Register("yecoyz_duty:updateHistory", function()
     return true
 end)
 
-Core.Callback.Register("yecoyz_duty:getHistory", function(source)
+local function GetOwnHistory(source)
     local identifier = GetIdentifier(source)
     if (not identifier) then return {} end
 
@@ -183,6 +164,69 @@ Core.Callback.Register("yecoyz_duty:getHistory", function(source)
     if (not row) then return {} end
 
     return DecodeJson(row.history)
+end
+
+Core.Callback.Register("yecoyz_duty:getHistory", GetOwnHistory)
+
+-- Who is on duty first, then the rest of the staff.
+local function GetWorkerList(jobName)
+    local active, employees = AwaitAll({ GetActiveWorkers, GetAllEmployees }, function(read)
+        return ForClient(read(jobName), jobName)
+    end)
+    local workers, listed = active or {}, {}
+    for i = 1, #workers do
+        listed[workers[i].identifier] = true
+    end
+
+    for _, employee in ipairs(employees or {}) do
+        if (not listed[employee.identifier]) then
+            listed[employee.identifier] = true
+            workers[#workers + 1] = {
+                identifier = employee.identifier,
+                name = ("%s %s"):format(employee.firstname or "", employee.lastname or ""),
+                job = employee.job,
+                grade = employee.job_grade,
+                phone = employee.phone_number or "Unknown",
+                online = false
+            }
+        end
+    end
+
+    return workers
+end
+
+-- Everything the duty UI shows, in one answer: a request per part made the menu slow to open.
+-- The job is read here, so a client can't ask for another job's staff. nil when it isn't in Config.Jobs.
+Core.Callback.Register("yecoyz_duty:getDutyData", function(source)
+    local job = Core.GetJob(source)
+    if (not job) or (not HasAllowedJob(job.name)) then return nil end
+
+    local workers, shifts = AwaitAll({
+        function() return GetWorkerList(job.name) end,
+        function() return GetOwnHistory(source) end,
+    }, function(read) return read() end)
+
+    local isOnDuty = GetPlayerOnDuty(source) == true
+    local dutyData = Cache.DutyData[source]
+    local settings = Config.HistoryManagement
+    return {
+        character = {
+            name = GetFullName(source),
+            job = job.label,
+            jobName = job.name,
+            grade = job.gradeLabel,
+            isOnDuty = isOnDuty,
+            dutyStarted = isOnDuty and dutyData and dutyData.startTime or nil,
+            isBoss = GetBossPermission(source)
+        },
+        historyManagement = {
+            edit = settings.AllowEdit == true,
+            remove = settings.AllowRemove == true,
+            maxHours = settings.MaxShiftHours,
+        },
+        workers = workers or {},
+        shifts = shifts or {}
+    }
 end)
 
 -- Old shifts only have the formatted date, so read the start time from that.

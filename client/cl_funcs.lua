@@ -23,13 +23,6 @@ function GetDutyHistory()
     return history
 end
 
-function GetIfBoss()
-    local isBoss = Core.Callback.Await("yecoyz_duty:isBoss")
-    if (not isBoss) then return false end
-
-    return isBoss
-end
-
 function HasAllowedJob(jobName)
     for i = 1, #Config.Jobs do
         if (jobName == Config.Jobs[i]) then

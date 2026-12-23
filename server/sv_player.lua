@@ -1,5 +1,27 @@
 -- Player, job and employee lookups for duty, on top of yecoyz_core.
 
+-- Runs fn(item) for every item at the same time and waits for all of them, so queries don't queue up behind each other.
+-- Returns one result per item, in order. A call that fails is printed and gives nil.
+function AwaitAll(items, fn)
+    local waiting, results = {}, {}
+    for i = 1, #items do
+        local done = promise.new()
+        waiting[i] = done
+        CreateThread(function()
+            local ok, result = pcall(fn, items[i])
+            if (ok) then
+                results[i] = result
+            else
+                print(("^1[yecoyz_duty] %s^7"):format(tostring(result)))
+            end
+            done:resolve(true)
+        end)
+    end
+
+    for i = 1, #waiting do Citizen.Await(waiting[i]) end
+    return table.unpack(results, 1, #items)
+end
+
 local function EndShiftOf(src)
     if (IsOnShift(src)) then
         StopDuty(src)
@@ -86,6 +108,7 @@ local function IsSafeSqlName(name)
 end
 
 local phoneColumnExists = nil
+local phoneColumnCheck = nil -- the running check, shared by lookups made at the same time
 
 -- ESX does not ship a phone column, it is added by the phone script (if at all).
 -- Check once that the configured table and column exist so the query can't fail.
@@ -98,6 +121,12 @@ local function HasPhoneColumn()
         return false
     end
 
+    if (phoneColumnCheck) then
+        Citizen.Await(phoneColumnCheck)
+        return phoneColumnExists == true
+    end
+    phoneColumnCheck = promise.new()
+
     local count = MySQL.scalar.await([[
         SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME IN (?, ?)
@@ -107,6 +136,7 @@ local function HasPhoneColumn()
     if (not phoneColumnExists) then
         print(("^3[yecoyz_duty] Could not find `%s`.`%s`, phone numbers will show as Unknown. Change Config.PhoneNumber to match your phone script.^7"):format(settings.table, settings.column))
     end
+    phoneColumnCheck:resolve(true)
 
     return phoneColumnExists
 end
@@ -121,10 +151,7 @@ local function GetCorePhoneNumber(identifier)
     return nil
 end
 
-function GetPhoneNumber(identifier)
-    local corePhone = GetCorePhoneNumber(identifier)
-    if (corePhone) then return corePhone end
-
+local function GetFrameworkPhoneNumber(identifier)
     if (Core.Framework == "esx") then
         if (not HasPhoneColumn()) then return "Unknown" end
 
@@ -146,11 +173,28 @@ function GetPhoneNumber(identifier)
     return "Unknown"
 end
 
+function GetPhoneNumber(identifier)
+    return GetCorePhoneNumber(identifier) or GetFrameworkPhoneNumber(identifier)
+end
+
+-- Fills in phone_number for a whole staff list. A number that is already there is used when yecoyz_core has none.
+local function AddPhoneNumbers(employees)
+    local function AddPhoneNumber(employee)
+        employee.phone_number = GetCorePhoneNumber(employee.identifier) or employee.phone_number
+            or GetFrameworkPhoneNumber(employee.identifier)
+    end
+
+    -- The first one alone: yecoyz_core checks the database's columns on its first lookup, and that has to be done
+    -- before the others ask.
+    if (employees[1]) then AddPhoneNumber(employees[1]) end
+    AwaitAll({ table.unpack(employees, 2) }, AddPhoneNumber)
+end
+
 -- yecoyz_multijob (when it runs): people who keep the job but work another one right now. The framework's tables
 -- only know the job they work now, so these come from the multijob, with the rank they keep in this job.
 local MULTIJOB = "yecoyz_multijob"
 
-local function AddSecondJobMembers(jobName, employees, withoutPhone)
+local function AddSecondJobMembers(jobName, employees)
     if (GetResourceState(MULTIJOB) ~= "started") then return employees end
     local ok, members = pcall(function() return exports[MULTIJOB]:GetJobMembers(jobName) end)
     if (not ok) or (type(members) ~= "table") then return employees end
@@ -173,7 +217,6 @@ local function AddSecondJobMembers(jobName, employees, withoutPhone)
                 identifier = member.identifier,
                 firstname = firstname or "Unknown",
                 lastname = lastname or "",
-                phone_number = (not withoutPhone) and GetPhoneNumber(member.identifier) or nil,
                 job = jobLabel,
                 job_grade = gradeLabels[member.grade] or tostring(member.grade),
             }
@@ -185,9 +228,10 @@ end
 
 -- Every employee of a job, online or not, read from the framework's tables (and yecoyz_multijob).
 ---@param jobName string
----@param withoutPhone? boolean Leave out phone_number, which takes a query per employee.
+---@param withoutPhone? boolean Skip the phone number lookups, which take a query per employee.
 function GetAllEmployees(jobName, withoutPhone)
-    local employees = AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName, withoutPhone), withoutPhone)
+    local employees = AddSecondJobMembers(jobName, GetFrameworkEmployees(jobName))
+    if (not withoutPhone) then AddPhoneNumbers(employees) end
     if (IDENTITIES) then
         for i = 1, #employees do
             local employee = employees[i]
@@ -201,7 +245,8 @@ function GetAllEmployees(jobName, withoutPhone)
     return employees
 end
 
-function GetFrameworkEmployees(jobName, withoutPhone)
+-- phone_number is only the number in the framework's own data (QBCore / Qbox), see AddPhoneNumbers.
+function GetFrameworkEmployees(jobName)
     if (Core.Framework == "esx") then
         local employees = MySQL.query.await([[
             SELECT u.identifier, u.firstname, u.lastname, g.label AS grade_label
@@ -216,7 +261,6 @@ function GetFrameworkEmployees(jobName, withoutPhone)
                 identifier = employees[i].identifier,
                 firstname = employees[i].firstname,
                 lastname = employees[i].lastname,
-                phone_number = (not withoutPhone) and GetPhoneNumber(employees[i].identifier) or nil,
                 job = jobLabel or "Unknown",
                 job_grade = employees[i].grade_label or "Unknown",
             }
@@ -235,7 +279,7 @@ function GetFrameworkEmployees(jobName, withoutPhone)
                 identifier = rawEmployees[i].citizenid,
                 firstname = charinfo.firstname or "Unknown",
                 lastname = charinfo.lastname or "Unknown",
-                phone_number = (not withoutPhone) and (GetCorePhoneNumber(rawEmployees[i].citizenid) or charinfo.phone or "Unknown") or nil,
+                phone_number = charinfo.phone or "Unknown",
                 job = jobinfo.label or "Unknown",
                 job_grade = jobinfo.grade and jobinfo.grade.name or "Unknown"
             }
@@ -351,10 +395,6 @@ end
 
 Core.OnJobUpdated(function(source, job)
     OnJobChanged(source, job.name, job.onDuty)
-end)
-
-Core.Callback.Register("yecoyz_duty:getFullName", function(source)
-    return GetFullName(source)
 end)
 
 -- The player clocks in or out.

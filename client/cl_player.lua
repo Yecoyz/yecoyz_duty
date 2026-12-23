@@ -1,19 +1,5 @@
 -- Player info for the duty UI, read through yecoyz_core.
 
-function GetPlayerJobGradeName()
-    local job = Core.GetJob()
-    return job and job.gradeLabel or nil
-end
-
-function GetPlayerFullName()
-    return Core.Callback.Await("yecoyz_duty:getFullName")
-end
-
-function GetPlayerJobLabel()
-    local job = Core.GetJob()
-    return job and job.label or nil
-end
-
 function GetPlayerJobName()
     local job = Core.GetJob()
     return job and job.name or nil
